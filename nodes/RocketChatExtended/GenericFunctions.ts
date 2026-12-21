@@ -35,6 +35,46 @@ function enrichErrorMessage(errorBody: IDataObject): string {
 	return (errorBody.message || errorBody.error || 'Rocket.Chat API request failed') as string;
 }
 
+type ThrownHttpError = {
+	message?: string;
+	description?: string;
+	httpCode?: string | null;
+	statusCode?: number;
+	body?: unknown;
+	response?: { status?: number; data?: unknown };
+	context?: { data?: unknown };
+	cause?: { response?: { status?: number; data?: unknown } };
+};
+
+function asObject(value: unknown): IDataObject | undefined {
+	return value && typeof value === 'object' && !Array.isArray(value) ? (value as IDataObject) : undefined;
+}
+
+/**
+ * Pull the HTTP status and the Rocket.Chat response body out of whatever an n8n
+ * HTTP helper threw:
+ *  - httpRequestWithAuthentication wraps the axios error in a NodeApiError:
+ *    status in `httpCode` (string), body in `context.data` (`cause` is not kept).
+ *  - httpRequest rethrows the raw axios error: `response.status` / `response.data`.
+ *  - legacy / request-style errors: `statusCode` / `body`.
+ */
+function extractHttpErrorDetails(error: unknown): { status?: number; body: IDataObject } {
+	const err = (error ?? {}) as ThrownHttpError;
+
+	const rawStatus = err.httpCode ?? err.statusCode ?? err.response?.status ?? err.cause?.response?.status;
+	const parsedStatus = Number(rawStatus);
+	const status = Number.isInteger(parsedStatus) && parsedStatus > 0 ? parsedStatus : undefined;
+
+	const body =
+		asObject(err.body) ??
+		asObject(err.response?.data) ??
+		asObject(err.context?.data) ??
+		asObject(err.cause?.response?.data) ??
+		{};
+
+	return { status, body };
+}
+
 /**
  * Validate emoji format (:name:).
  */
@@ -92,15 +132,19 @@ export async function rocketchatApiRequest(
 		);
 		return response as IDataObject;
 	} catch (error) {
-		const err = error as { message?: string; statusCode?: number; body?: IDataObject; description?: string };
-		const errorBody = (err.body || {}) as IDataObject;
+		const { status, body: errorBody } = extractHttpErrorDetails(error);
 		const enriched = enrichErrorMessage(errorBody);
+		// Prefer RC's own text as the description; n8n's wrapper only carries "Request failed with status code N".
+		const rcText = [errorBody.error, errorBody.message].find((v): v is string => typeof v === 'string' && v !== '');
+		const description = rcText ?? (error as ThrownHttpError).description ?? enriched;
 
-		throw new NodeApiError(this.getNode(), {
-			message: enriched,
-			description: err.description || enriched,
-			status: err.statusCode ?? 0,
-		});
+		// message/description/httpCode must go in the options argument: in the first argument,
+		// NodeApiError replaces the message with a generic text for known HTTP codes (403, 404…).
+		throw new NodeApiError(
+			this.getNode(),
+			{ message: enriched, status: status ?? 0 },
+			{ message: enriched, description, httpCode: status !== undefined ? String(status) : undefined },
+		);
 	}
 }
 

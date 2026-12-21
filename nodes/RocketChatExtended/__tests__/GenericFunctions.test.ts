@@ -159,6 +159,62 @@ describe('rocketchatApiRequest', () => {
 
         await expect(rocketchatApiRequest.call(mockCtx, 'GET', 'me')).rejects.toThrow();
     });
+
+    describe('error mapping for a 403 error-not-allowed', () => {
+        const { NodeApiError } = require('n8n-workflow');
+        const MAPPED = 'Permission denied — you do not have the required role for this action.';
+        const RC_TEXT = 'User does not have the permissions required for this action [error-not-allowed]';
+        const rcBody = { success: false, error: RC_TEXT, errorType: 'error-not-allowed' };
+
+        // Mimics axios: n8n-core checks `constructor.name === 'AxiosError'`.
+        class AxiosError extends Error {
+            isAxiosError = true;
+            constructor(public response: { status: number; data: unknown }) {
+                super(`Request failed with status code ${response.status}`);
+            }
+        }
+
+        const expectMapped = async (thrown: unknown) => {
+            const { rocketchatApiRequest } = require('../GenericFunctions');
+            const mockCtx = createMockContext(thrown, true);
+
+            const error = await rocketchatApiRequest.call(mockCtx, 'GET', 'channels.info').catch((e: unknown) => e);
+
+            expect(error).toBeInstanceOf(NodeApiError);
+            expect(error.message).toContain(MAPPED);
+            expect(error.message).toContain('(RC code: error-not-allowed)');
+            expect(error.message).not.toContain('Forbidden - perhaps check your credentials?');
+            expect(error.httpCode).toBe('403');
+            expect(error.description).toBe(RC_TEXT);
+        };
+
+        it('handles the NodeApiError thrown by httpRequestWithAuthentication (status in httpCode, body in context.data)', async () => {
+            // This is what n8n-core does: `throw new NodeApiError(this.getNode(), axiosError)`
+            const wrapped = new NodeApiError({ name: 'TestNode', type: 'test' }, new AxiosError({ status: 403, data: rcBody }));
+            await expectMapped(wrapped);
+        });
+
+        it('handles a raw axios error (status in response.status, body in response.data)', async () => {
+            await expectMapped(new AxiosError({ status: 403, data: rcBody }));
+        });
+
+        it('handles a legacy error shape (statusCode + body)', async () => {
+            await expectMapped({ message: 'Forbidden', statusCode: 403, body: rcBody });
+        });
+    });
+
+    it('keeps the RC message for unmapped error types', async () => {
+        const { rocketchatApiRequest } = require('../GenericFunctions');
+        const mockCtx = createMockContext(
+            { response: { status: 404, data: { success: false, error: 'Something custom' } } },
+            true,
+        );
+
+        const error = await rocketchatApiRequest.call(mockCtx, 'GET', 'me').catch((e: unknown) => e);
+
+        expect(error.message).toBe('Something custom');
+        expect(error.httpCode).toBe('404');
+    });
 });
 
 // ═══════════════════════════════════════════
