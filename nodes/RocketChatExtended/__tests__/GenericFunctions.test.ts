@@ -159,6 +159,62 @@ describe('rocketchatApiRequest', () => {
 
         await expect(rocketchatApiRequest.call(mockCtx, 'GET', 'me')).rejects.toThrow();
     });
+
+    describe('error mapping for a 403 error-not-allowed', () => {
+        const { NodeApiError } = require('n8n-workflow');
+        const MAPPED = 'Permission denied — you do not have the required role for this action.';
+        const RC_TEXT = 'User does not have the permissions required for this action [error-not-allowed]';
+        const rcBody = { success: false, error: RC_TEXT, errorType: 'error-not-allowed' };
+
+        // Mimics axios: n8n-core checks `constructor.name === 'AxiosError'`.
+        class AxiosError extends Error {
+            isAxiosError = true;
+            constructor(public response: { status: number; data: unknown }) {
+                super(`Request failed with status code ${response.status}`);
+            }
+        }
+
+        const expectMapped = async (thrown: unknown) => {
+            const { rocketchatApiRequest } = require('../GenericFunctions');
+            const mockCtx = createMockContext(thrown, true);
+
+            const error = await rocketchatApiRequest.call(mockCtx, 'GET', 'channels.info').catch((e: unknown) => e);
+
+            expect(error).toBeInstanceOf(NodeApiError);
+            expect(error.message).toContain(MAPPED);
+            expect(error.message).toContain('(RC code: error-not-allowed)');
+            expect(error.message).not.toContain('Forbidden - perhaps check your credentials?');
+            expect(error.httpCode).toBe('403');
+            expect(error.description).toBe(RC_TEXT);
+        };
+
+        it('handles the NodeApiError thrown by httpRequestWithAuthentication (status in httpCode, body in context.data)', async () => {
+            // This is what n8n-core does: `throw new NodeApiError(this.getNode(), axiosError)`
+            const wrapped = new NodeApiError({ name: 'TestNode', type: 'test' }, new AxiosError({ status: 403, data: rcBody }));
+            await expectMapped(wrapped);
+        });
+
+        it('handles a raw axios error (status in response.status, body in response.data)', async () => {
+            await expectMapped(new AxiosError({ status: 403, data: rcBody }));
+        });
+
+        it('handles a legacy error shape (statusCode + body)', async () => {
+            await expectMapped({ message: 'Forbidden', statusCode: 403, body: rcBody });
+        });
+    });
+
+    it('keeps the RC message for unmapped error types', async () => {
+        const { rocketchatApiRequest } = require('../GenericFunctions');
+        const mockCtx = createMockContext(
+            { response: { status: 404, data: { success: false, error: 'Something custom' } } },
+            true,
+        );
+
+        const error = await rocketchatApiRequest.call(mockCtx, 'GET', 'me').catch((e: unknown) => e);
+
+        expect(error.message).toBe('Something custom');
+        expect(error.httpCode).toBe('404');
+    });
 });
 
 // ═══════════════════════════════════════════
@@ -315,5 +371,74 @@ describe('rocketchatApiRequestUpload', () => {
         await expect(rocketchatApiRequestUpload.call(
             mockCtx, 'room123', Buffer.from('dummy'), 'image.png'
         )).rejects.toThrow();
+    });
+
+    // Errors thrown by n8n's httpRequest helper are axios errors: the status lives in `response.status`.
+    const axios404 = () => ({
+        message: 'Request failed with status code 404',
+        response: { status: 404, data: { success: false, error: 'Not Found' } },
+    });
+
+    it('falls back to legacy rooms.upload when rooms.media returns 404 (Rocket.Chat < 6.10)', async () => {
+        const { rocketchatApiRequestUpload } = require('../GenericFunctions');
+        const mockCtx = createUploadContext(null);
+        const legacyResponse = { success: true, message: { _id: 'msg1', rid: 'room123' } };
+        mockCtx.helpers.httpRequest
+            .mockReset()
+            .mockRejectedValueOnce(axios404())
+            .mockResolvedValueOnce(JSON.stringify(legacyResponse));
+
+        const result = await rocketchatApiRequestUpload.call(
+            mockCtx, 'room123', Buffer.from('dummy'), 'image.png', 'A nice image', 'thread123',
+        );
+
+        expect(mockCtx.helpers.httpRequest).toHaveBeenCalledTimes(2);
+        const firstCall = mockCtx.helpers.httpRequest.mock.calls[0][0];
+        const legacyCall = mockCtx.helpers.httpRequest.mock.calls[1][0];
+        expect(firstCall.url).toBe('https://chat.example.com/api/v1/rooms.media/room123');
+        expect(legacyCall.method).toBe('POST');
+        expect(legacyCall.url).toBe('https://chat.example.com/api/v1/rooms.upload/room123');
+        expect(legacyCall.headers['X-Auth-Token']).toBe('test-auth-token');
+        expect(legacyCall.headers['X-User-Id']).toBe('test-user-id');
+
+        // A consumed form-data stream cannot be re-sent: the retry needs a fresh body.
+        expect(legacyCall.body).not.toBe(firstCall.body);
+        const legacyBody = legacyCall.body.getBuffer().toString();
+        expect(legacyBody).toContain('name="file"; filename="image.png"');
+        expect(legacyBody).toMatch(/name="description"\r\n\r\nA nice image/);
+        expect(legacyBody).toMatch(/name="tmid"\r\n\r\nthread123/);
+
+        // Legacy endpoint posts the message itself: no confirm step.
+        expect(mockCtx.helpers.httpRequestWithAuthentication).not.toHaveBeenCalled();
+        expect(result).toEqual(legacyResponse);
+    });
+
+    it('does not fall back to rooms.upload on non-404 errors', async () => {
+        const { rocketchatApiRequestUpload } = require('../GenericFunctions');
+        const mockCtx = createUploadContext({
+            message: 'Request failed with status code 403',
+            response: { status: 403, data: { success: false, error: 'error-not-allowed' } },
+        }, true);
+
+        await expect(rocketchatApiRequestUpload.call(
+            mockCtx, 'room123', Buffer.from('dummy'), 'image.png',
+        )).rejects.toMatchObject({ httpCode: '403' });
+        expect(mockCtx.helpers.httpRequest).toHaveBeenCalledTimes(1);
+    });
+
+    it('reports a helpful error when both rooms.media and rooms.upload return 404', async () => {
+        const { rocketchatApiRequestUpload } = require('../GenericFunctions');
+        const mockCtx = createUploadContext(axios404(), true);
+
+        const error = await rocketchatApiRequestUpload.call(
+            mockCtx, 'room123', Buffer.from('dummy'), 'image.png',
+        ).catch((e: Error) => e);
+
+        expect(mockCtx.helpers.httpRequest).toHaveBeenCalledTimes(2);
+        expect(error.message).toContain('404');
+        expect(error.httpCode).toBe('404');
+        expect(error.description).toContain('rooms.media');
+        expect(error.description).toContain('rooms.upload');
+        expect(error.description).toContain('Server URL');
     });
 });
