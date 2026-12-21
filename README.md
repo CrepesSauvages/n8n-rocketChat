@@ -55,7 +55,7 @@ Community node n8n pour des opérations Rocket.Chat avancées : gestion complèt
 | Search | Rechercher des messages dans un channel (paginé) |
 | Get History | Récupérer l'historique des messages (paginé, avec filtres de dates) |
 | Schedule | Programmer un message pour envoi différé |
-| Upload File | Uploader un fichier dans un channel (via binary data n8n) |
+| Upload File | Uploader un fichier dans un channel (via binary data n8n). Utilise `rooms.media` + `rooms.mediaConfirm` (Rocket.Chat ≥ 6.10), avec repli automatique sur `rooms.upload` pour les serveurs plus anciens |
 
 ### ✨ Améliorations UX (v0.2.0)
 - **Dropdowns dynamiques** : les Room ID et User ID sont proposés via des listes déroulantes (avec fallback "Specify Manually")
@@ -134,6 +134,9 @@ Ce node utilise l'API REST v1 de Rocket.Chat. Documentation officielle :
 - https://developer.rocket.chat/reference/api/rest-api
 
 ## Changelog
+
+### Non publié
+- **Fix Upload File (404)** : repli automatique sur l'ancien endpoint `rooms.upload` quand `rooms.media` répond 404 (Rocket.Chat < 6.10) ; messages d'erreur d'upload plus précis (code HTTP + erreur Rocket.Chat)
 
 ### v0.3.0
 - **Nouvelle resource : Direct Message** — 8 opérations (Create, Close, Open, Send, Get Messages, Get Many, Members, Set Topic)
