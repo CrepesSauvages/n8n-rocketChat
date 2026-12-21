@@ -135,8 +135,9 @@ Ce node utilise l'API REST v1 de Rocket.Chat. Documentation officielle :
 
 ## Changelog
 
-### Non publié
+### v0.3.11
 - **Fix Upload File (404)** : repli automatique sur l'ancien endpoint `rooms.upload` quand `rooms.media` répond 404 (Rocket.Chat < 6.10) ; messages d'erreur d'upload plus précis (code HTTP + erreur Rocket.Chat)
+- **Erreurs API** : le message Rocket.Chat enrichi n'est plus remplacé par le texte générique de n8n pour les codes HTTP connus (403, 404, …)
 
 ### v0.3.0
 - **Nouvelle resource : Direct Message** — 8 opérations (Create, Close, Open, Send, Get Messages, Get Many, Members, Set Topic)
